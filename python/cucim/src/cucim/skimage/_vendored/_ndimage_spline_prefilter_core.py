@@ -132,24 +132,23 @@ def _causal_init_code(mode):
         }}
         c[0] /= 1 - z_i; /* z_i = pow(z, n) */"""
     elif mode == "reflect":
+        # Accumulate into ``sum`` rather than into ``c[0]``: the loop reads
+        # ``c[n - 1 - i]``, which is ``c[0]`` itself on the last iteration of
+        # a short line. ``c[0]`` already carries the gain here, so ``c0``
+        # stands for the first sample and ``gain`` scales the others.
         code += """
         z_i = z;
         z_n = pow(z, (P)n);
         c0 = c[0];
 
-        c[0] = c[0] + z_n * gain * c[(n - 1) * element_stride];
-        for (i = 1; i < min(n - 1, static_cast<idx_t>({n_boundary})); ++i) {{
-            c[0] += z_i * gain * (c[i * element_stride] +
-                                   z_n * c[(n - 1 - i) * element_stride]);
+        sum = c0 + z_n * gain * c[(n - 1) * element_stride];
+        for (i = 1; i < min(n, static_cast<idx_t>({n_boundary})); ++i) {{
+            sum += z_i * (gain * c[i * element_stride] +
+                          z_n * (i == n - 1 ? c0
+                                            : gain * c[(n - 1 - i) * element_stride]));
             z_i *= z;
         }}
-        // The last reflected pair reads the already scaled and updated c[0].
-        // Apply gain only to its other sample, matching an upfront gain pass.
-        if (n <= static_cast<idx_t>({n_boundary})) {{
-            c[0] += z_i * (gain * c[(n - 1) * element_stride] + z_n * c[0]);
-        }}
-        c[0] *= z / (1 - z_n * z_n);
-        c[0] += c0;"""
+        c[0] = c0 + sum * z / (1 - z_n * z_n);"""
     else:
         raise ValueError(f"invalid mode: {mode}")
     return code
@@ -499,7 +498,7 @@ def _get_spline1d_code(mode, poles, n_boundary):
         code.append(
             """
         P z_n;
-        T c0;"""
+        T c0, sum;"""
         )
     exact = _is_exact_constant_mode(mode)
     if exact:
@@ -630,8 +629,8 @@ void {kernel_name}(T* __restrict__ y, idx_t n_lines, idx_t n, idx_t inner{fill_p
     idx_t i;
     P z, z_i;
     P z_n, z_n_1;
-    T c0;
-    (void)z_n; (void)z_n_1; (void)c0;
+    T c0, sum;
+    (void)z_n; (void)z_n_1; (void)c0; (void)sum;
 {exact_decl}
 
     // Each of the n_segments threads of a line filters a contiguous run of
@@ -822,8 +821,8 @@ void {kernel_name}(T* __restrict__ y, idx_t n_signals, idx_t n{fill_parameter})
     idx_t i;
     P z, z_i;
     P z_n, z_n_1;
-    T c0;
-    (void)z_n; (void)z_n_1; (void)c0;
+    T c0, sum;
+    (void)z_n; (void)z_n_1; (void)c0; (void)sum;
 {exact_decl}
 
     // Odd run lengths make seg_len * CH coprime to 32 for odd CH, avoiding
